@@ -1,5 +1,7 @@
 -- PHINMA SLC Learning Analytics & Deliberation System : PostgreSQL schema
 -- Source records (grade_record) are kept separate from derived results (*_snapshot).
+-- This file is the BASELINE. Never edit a table here once a database exists: add a numbered file in db/migrations/
+-- instead (applied in order by `npm run db:setup` / `npm run db:migrate`, tracked in schema_migrations).
 
 CREATE TABLE IF NOT EXISTS campus (id SERIAL PRIMARY KEY, code TEXT UNIQUE NOT NULL, name TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS college (id SERIAL PRIMARY KEY, name TEXT UNIQUE NOT NULL);

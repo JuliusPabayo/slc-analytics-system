@@ -5,6 +5,7 @@ import path from "path";
 import { q, q1, tx } from "./db";
 import { runSnapshot } from "./analytics";
 import { audit } from "./audit";
+import { normalizeName } from "./names";
 
 export const REQUIRED = ["SESSION", "COLLEGE", "COURSE", "STUDENT ID", "NAME", "YEAR LEVEL", "CODE", "SUBJECT NAME", "SECTION", "TEACHER"];
 type Issue = { row: number | null; severity: "ERROR" | "WARNING"; type: string; message: string };
@@ -39,7 +40,7 @@ export async function stageImport(o: { buffer: Buffer; filename: string; userId:
     const n = i + 2; const errs: string[] = [];
     const add = (sev: Issue["severity"], type: string, message: string) => { issues.push({ row: n, severity: sev, type, message }); if (sev === "ERROR") errs.push(type); };
     const studentNo = txt(r["STUDENT ID"]).replace(/^'/, "");
-    const code = txt(r["CODE"]), section = txt(r["SECTION"]), teacher = txt(r["TEACHER"]);
+    const code = txt(r["CODE"]), section = txt(r["SECTION"]), teacher = normalizeName(r["TEACHER"]);
     if (!studentNo) add("ERROR", "MISSING_STUDENT_ID", "Student ID is empty");
     if (!txt(r["NAME"])) add("ERROR", "MISSING_NAME", "Student name is empty");
     if (!code) add("ERROR", "MISSING_COURSE_CODE", "Subject code is empty");
@@ -70,7 +71,7 @@ export async function stageImport(o: { buffer: Buffer; filename: string; userId:
       score, score_raw: scoreRaw, grade_status: status, final_grade: txt(r["GRADE"]), remarks: txt(r["REMARKS"]) } });
   });
 
-  const dir = path.join(process.cwd(), "storage", "uploads"); fs.mkdirSync(dir, { recursive: true });
+  const dir = process.env.UPLOAD_DIR || path.join(process.cwd(), "storage", "uploads"); fs.mkdirSync(dir, { recursive: true });
   const fileHash = crypto.createHash("sha256").update(o.buffer).digest("hex");
   const stored = path.join(dir, `${Date.now()}-${fileHash.slice(0, 12)}.xlsx`);
   fs.writeFileSync(stored, o.buffer);
@@ -90,40 +91,60 @@ export async function stageImport(o: { buffer: Buffer; filename: string; userId:
   });
 }
 
-/** Stage 2: after confirmation, write valid rows to the grade tables (set-based SQL, one transaction) and recompute zones. */
+/**
+ * Stage 2: after confirmation, write valid rows to the grade tables and recompute zones — all in ONE transaction,
+ * together with the audit entry. The batch row is locked first, so a double-click or two admins committing at once
+ * cannot commit the same file twice.
+ */
 export async function commitImport(batchId: number, user: { id: number; email: string }) {
-  const b = await q1<any>("SELECT * FROM import_batch WHERE id=$1", [batchId]);
-  if (!b || b.status !== "PREVIEW") throw new Error("This import is not waiting for confirmation.");
-  const inserted = await tx(async (c) => {
+  return tx(async (c) => {
+    const b = await q1<any>("SELECT * FROM import_batch WHERE id=$1 FOR UPDATE", [batchId], c);
+    if (!b || b.status !== "PREVIEW") throw new Error("This import is not waiting for confirmation (it may already have been committed or cancelled).");
+    const term = (await q1<any>("SELECT sort_order FROM academic_term WHERE id=$1", [b.term_id], c))!;
     const V = `FROM import_row r WHERE r.batch_id=$1 AND r.status='VALID'`;
+    // a student's college/program/campus follow their MOST RECENT term; older terms keep theirs on the enrollment row
     await q(`INSERT INTO student(student_no,full_name,gender,admission_type,college_id,program_id,campus_id)
       SELECT DISTINCT ON (r.raw->>'student_no') r.raw->>'student_no', r.raw->>'name', r.raw->>'gender', r.raw->>'admission',
         (SELECT id FROM college WHERE lower(name)=lower(r.raw->>'college')), (SELECT id FROM program WHERE lower(name)=lower(r.raw->>'program')), $2 ${V}
-      ON CONFLICT (student_no) DO NOTHING`, [batchId, b.campus_id], c);
+      ON CONFLICT (student_no) DO UPDATE SET college_id=EXCLUDED.college_id, program_id=EXCLUDED.program_id, campus_id=EXCLUDED.campus_id
+        WHERE $3::int >= COALESCE((SELECT max(t.sort_order) FROM enrollment e JOIN academic_term t ON t.id=e.term_id WHERE e.student_id=student.id), 0)`,
+      [batchId, b.campus_id, term.sort_order], c);
     await q(`INSERT INTO teacher(full_name) SELECT DISTINCT r.raw->>'teacher' ${V} ON CONFLICT (full_name) DO NOTHING`, [batchId], c);
     await q(`INSERT INTO course(code,title,subject_type,units) SELECT DISTINCT ON (r.raw->>'code') r.raw->>'code', r.raw->>'title', r.raw->>'subject_type', (r.raw->>'units')::numeric ${V}
       ON CONFLICT (code) DO NOTHING`, [batchId], c);
     await q(`INSERT INTO course_offering(term_id,campus_id,course_id,section,teacher_id)
       SELECT DISTINCT $2::int,$3::int,co.id,r.raw->>'section',t.id ${V.replace("FROM import_row r", "FROM import_row r JOIN course co ON co.code=r.raw->>'code' JOIN teacher t ON t.full_name=r.raw->>'teacher'")}
       ON CONFLICT DO NOTHING`, [batchId, b.term_id, b.campus_id], c);
-    await q(`INSERT INTO enrollment(student_id,term_id,campus_id,year_level,semester_code,enlistment_mode,modality)
-      SELECT DISTINCT ON (s.id) s.id,$2::int,$3::int,(r.raw->>'year_level')::int,r.raw->>'semester_code',r.raw->>'enlistment',r.raw->>'modality'
+    await q(`INSERT INTO enrollment(student_id,term_id,campus_id,year_level,semester_code,enlistment_mode,modality,college_id,program_id)
+      SELECT DISTINCT ON (s.id) s.id,$2::int,$3::int,(r.raw->>'year_level')::int,r.raw->>'semester_code',r.raw->>'enlistment',r.raw->>'modality',
+        (SELECT id FROM college WHERE lower(name)=lower(r.raw->>'college')), (SELECT id FROM program WHERE lower(name)=lower(r.raw->>'program'))
       ${V.replace("FROM import_row r", "FROM import_row r JOIN student s ON s.student_no=r.raw->>'student_no'")} ORDER BY s.id, (r.raw->>'year_level') NULLS LAST
-      ON CONFLICT (student_id,term_id,campus_id) DO UPDATE SET year_level=COALESCE(enrollment.year_level,EXCLUDED.year_level)`, [batchId, b.term_id, b.campus_id], c);
-    const res = await c.query(`INSERT INTO grade_record(student_id,offering_id,period,attempt_no,score,score_raw,status,final_grade,remarks,batch_id,import_row_id)
-      SELECT s.id, o.id, $4, 1, (r.raw->>'score')::numeric, r.raw->>'score_raw', r.raw->>'grade_status', r.raw->>'final_grade', r.raw->>'remarks', $1, r.id
-      FROM import_row r JOIN student s ON s.student_no=r.raw->>'student_no' JOIN course co ON co.code=r.raw->>'code' JOIN teacher t ON t.full_name=r.raw->>'teacher'
-      JOIN course_offering o ON o.term_id=$2 AND o.campus_id=$3 AND o.course_id=co.id AND o.section=r.raw->>'section' AND o.teacher_id=t.id
-      WHERE r.batch_id=$1 AND r.status='VALID' ON CONFLICT DO NOTHING`, [batchId, b.term_id, b.campus_id, b.period]);
-    await q(`UPDATE import_row SET status='COMMITTED' WHERE batch_id=$1 AND status='VALID'`, [batchId], c);
-    await q(`UPDATE import_batch SET status='COMMITTED', committed_rows=$2, committed_at=now() WHERE id=$1`, [batchId, res.rowCount], c);
-    return res.rowCount ?? 0;
+      ON CONFLICT (student_id,term_id,campus_id) DO UPDATE SET year_level=COALESCE(enrollment.year_level,EXCLUDED.year_level),
+        college_id=COALESCE(enrollment.college_id,EXCLUDED.college_id), program_id=COALESCE(enrollment.program_id,EXCLUDED.program_id)`, [batchId, b.term_id, b.campus_id], c);
+    // insert grades and mark ONLY the rows that were really inserted as COMMITTED
+    const res = await c.query(`WITH ins AS (
+        INSERT INTO grade_record(student_id,offering_id,period,attempt_no,score,score_raw,status,final_grade,remarks,batch_id,import_row_id)
+        SELECT s.id, o.id, $4, 1, (r.raw->>'score')::numeric, r.raw->>'score_raw', r.raw->>'grade_status', r.raw->>'final_grade', r.raw->>'remarks', $1, r.id
+        FROM import_row r JOIN student s ON s.student_no=r.raw->>'student_no' JOIN course co ON co.code=r.raw->>'code' JOIN teacher t ON t.full_name=r.raw->>'teacher'
+        JOIN course_offering o ON o.term_id=$2 AND o.campus_id=$3 AND o.course_id=co.id AND o.section=r.raw->>'section' AND o.teacher_id=t.id
+        WHERE r.batch_id=$1 AND r.status='VALID' ON CONFLICT DO NOTHING RETURNING import_row_id)
+      UPDATE import_row SET status='COMMITTED' WHERE id IN (SELECT import_row_id FROM ins)`, [batchId, b.term_id, b.campus_id, b.period]);
+    const inserted = res.rowCount ?? 0;
+    // rows still VALID were already in the database (e.g. another import of the same period was committed after this preview)
+    const skipped = await q<any>(`UPDATE import_row SET status='SKIPPED' WHERE batch_id=$1 AND status='VALID' RETURNING row_number`, [batchId], c);
+    if (skipped.length)
+      await q(`INSERT INTO import_row_issue(batch_id,row_number,severity,issue_type,message)
+        SELECT $1, n, 'WARNING', 'ALREADY_IMPORTED_AT_COMMIT', 'A grade for this record was saved by another import after this preview; existing grades are never overwritten'
+        FROM unnest($2::int[]) n`, [batchId, skipped.map((r) => r.row_number)], c);
+    await q(`UPDATE import_batch SET status='COMMITTED', committed_rows=$2, committed_at=now() WHERE id=$1`, [batchId, inserted], c);
+    const runId = await runSnapshot(b.term_id, b.campus_id, b.period, user.id, batchId, c);
+    await audit(user, "IMPORT_COMMIT", "import_batch", batchId, { period: b.period, rows: inserted, skipped: skipped.length, snapshot_run: runId, file: b.filename }, c);
+    return { inserted, skipped: skipped.length, runId };
   });
-  const runId = await runSnapshot(b.term_id, b.campus_id, b.period, user.id, batchId);
-  await audit(user, "IMPORT_COMMIT", "import_batch", batchId, { period: b.period, rows: inserted, snapshot_run: runId, file: b.filename });
-  return { inserted, runId };
 }
 export async function cancelImport(batchId: number, user: { id: number; email: string }) {
-  await q("UPDATE import_batch SET status='CANCELLED' WHERE id=$1 AND status='PREVIEW'", [batchId]);
-  await audit(user, "IMPORT_CANCEL", "import_batch", batchId);
+  await tx(async (c) => {
+    const r = await c.query("UPDATE import_batch SET status='CANCELLED' WHERE id=$1 AND status='PREVIEW'", [batchId]);
+    if (r.rowCount) await audit(user, "IMPORT_CANCEL", "import_batch", batchId, undefined, c);
+  });
 }

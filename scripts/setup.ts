@@ -1,15 +1,21 @@
 import "dotenv/config";
 import fs from "fs";
+import path from "path";
 import * as XLSX from "xlsx";
 import { pool, q, q1 } from "../src/lib/db";
+import { applySchema } from "../src/lib/migrate";
 import { hash } from "../src/lib/auth";
 import { stageImport, commitImport } from "../src/lib/importer";
 
 const reset = process.argv.includes("--reset");
 const PW = process.env.SEED_PASSWORD || "Passw0rd!";
+// real SIS data stays out of git (see .gitignore); override with env vars if your files live elsewhere
+const GRADES_FILE = process.env.GRADES_FILE || "data_samples/2526S2M.xlsx";
+const SUMMARY_FILE = process.env.SUMMARY_FILE || "data_samples/Copy-of-1S2627-Collated-Summary.xlsx";
+const migrateOnly = process.argv.includes("--migrate-only");
 
 async function benchmark() {
-  const wb = XLSX.readFile("data/collated-summary.xlsx");
+  const wb = XLSX.readFile(SUMMARY_FILE);
   const ws = wb.Sheets["DATA SUMMARY(Per School)"]; if (!ws) return;
   const rows: any[][] = XLSX.utils.sheet_to_json(ws, { header: 1, defval: null });
   await q("DELETE FROM benchmark_summary WHERE source='1S2627 Collated Summary'");
@@ -26,11 +32,15 @@ async function benchmark() {
 
 async function main() {
   if (reset) { await q("DROP SCHEMA public CASCADE; CREATE SCHEMA public;"); console.log("schema dropped"); }
-  await q(fs.readFileSync("db/schema.sql", "utf8"));
+  for (const m of await applySchema()) console.log(`migration applied: ${m}`);
+  if (migrateOnly) { console.log("Migrations up to date."); await pool.end(); return; }
   if (await q1("SELECT 1 FROM campus LIMIT 1")) { console.log("Database already seeded (use npm run db:reset to start over)."); await pool.end(); return; }
+  for (const f of [GRADES_FILE, SUMMARY_FILE]) {
+    if (!fs.existsSync(f)) { console.error(`Missing data file: ${f}\nPut it there, or set GRADES_FILE / SUMMARY_FILE.`); process.exit(1); }
+  }
 
   // reference data derived from the supplied SIS export
-  const rows: any[] = XLSX.utils.sheet_to_json(XLSX.readFile("data/2526S2M.xlsx").Sheets["Grade Deliberation Report"], { defval: null });
+  const rows: any[] = XLSX.utils.sheet_to_json(XLSX.readFile(GRADES_FILE).Sheets["Grade Deliberation Report"], { defval: null });
   const colleges = [...new Set(rows.map((r) => String(r.COLLEGE).trim()))];
   for (const c of colleges) await q("INSERT INTO college(name) VALUES($1)", [c]);
   for (const p of [...new Set(rows.map((r) => `${String(r.COLLEGE).trim()}|${String(r.COURSE).trim()}`))]) {
@@ -51,9 +61,9 @@ async function main() {
   await q(U, ["slc.cma@phinma.local", hash(PW), "SLC – CMA (COC)", "SLC", campus.id, cma.id]);
 
   // load the real data through the SAME validated pipeline the Admin UI uses (one period at a time)
-  const buffer = fs.readFileSync("data/2526S2M.xlsx");
+  const buffer = fs.readFileSync(GRADES_FILE);
   for (const period of ["P1", "P2", "P3"]) {
-    const id = await stageImport({ buffer, filename: "2526S2M.xlsx", userId: admin.id, termId: term.id, campusId: campus.id, period });
+    const id = await stageImport({ buffer, filename: path.basename(GRADES_FILE), userId: admin.id, termId: term.id, campusId: campus.id, period });
     const r = await commitImport(id, { id: admin.id, email: "admin@phinma.local" });
     console.log(`${period}: batch ${id} committed ${r.inserted} grade records, snapshot run ${r.runId}`);
   }
