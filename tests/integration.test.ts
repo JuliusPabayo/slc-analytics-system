@@ -18,7 +18,7 @@ const T = "SY TEST SEM I", T2 = "SY TEST SEM II";
 
 // modules are loaded after DATABASE_URL is pointed at the test database
 let db: typeof import("@/lib/db"), analytics: typeof import("@/lib/analytics"), importer: typeof import("@/lib/importer");
-let concerns: typeof import("@/lib/concerns"), migrate: typeof import("@/lib/migrate");
+let concerns: typeof import("@/features/concerns/access"), migrate: typeof import("@/lib/migrate");
 let admin: { id: number; email: string };
 const ids: Record<string, number> = {};
 
@@ -48,7 +48,7 @@ describe.skipIf(!URL)("database integration", () => {
     process.env.DATABASE_URL = URL;
     process.env.UPLOAD_DIR = fs.mkdtempSync(path.join(os.tmpdir(), "slc-test-uploads-"));
     db = await import("@/lib/db"); analytics = await import("@/lib/analytics"); importer = await import("@/lib/importer");
-    concerns = await import("@/lib/concerns"); migrate = await import("@/lib/migrate");
+    concerns = await import("@/features/concerns/access"); migrate = await import("@/lib/migrate");
     await db.q("DROP SCHEMA public CASCADE; CREATE SCHEMA public;");
     await migrate.applySchema();
     for (const c of ["T1", "T2"]) ids[c] = (await db.q1<any>("INSERT INTO campus(code,name) VALUES($1,$1) RETURNING id", [c]))!.id;
