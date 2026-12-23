@@ -4,3 +4,8 @@ node_modules
 storage/uploads/*
 !storage/uploads/.gitkeep
 data/*.xlsx
+# real SIS exports contain student PII (RA 10173) - never commit
+data_samples/*.xlsx
+data_samples/*.xls
+data_samples/*.csv
+*.tsbuildinfo

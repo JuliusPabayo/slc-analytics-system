@@ -1,14 +1,14 @@
 import Link from "next/link";
 import { requireUser } from "@/lib/auth";
 import { getCtx } from "@/lib/ctx";
-import { distribution, trend, studentRows, subjectRows, pct } from "@/lib/analytics";
+import { distribution, trend, studentRows, subjectRows, pct, ungradedStudents } from "@/lib/analytics";
 import { q1, q } from "@/lib/db";
 import { DistBar, FilterBar, Stat, Zone, NoData, qs } from "@/components/ui";
 
 export default async function Dashboard({ searchParams }: { searchParams: Record<string, string> }) {
   const u = await requireUser();
   const ctx = await getCtx(u, searchParams); const f = ctx.f;
-  const [ds, dj, dt] = await Promise.all([distribution("student", f), distribution("subject", f), distribution("teacher", f)]);
+  const [ds, dj, dt, ungraded] = await Promise.all([distribution("student", f), distribution("subject", f), distribution("teacher", f), ungradedStudents(f)]);
   const tr = await trend("student", f);
   const oc = await q1<any>(`SELECT count(*) FILTER (WHERE status<>'CLOSED')::int open, count(*)::int total FROM concern WHERE ($1::int IS NULL OR campus_id=$1) AND ($2::int IS NULL OR college_id=$2)`, [f.campusId, f.collegeId]);
   const risk = u.role === "ADMIN" ? [] : (await studentRows(f, { zone: "RED", limit: 8 }));
@@ -22,6 +22,7 @@ export default async function Dashboard({ searchParams }: { searchParams: Record
     {!dj.total ? <NoData /> : <>
       <div className="stats">
         <Stat label="Students analysed" value={ds.total.toLocaleString()} sub={`${ds.graded.toLocaleString()} graded subject records`} />
+        <Stat label="Not yet graded" value={ungraded.toLocaleString()} sub="students with no graded subject this period (not in any zone)" tone={ungraded ? "yellow" : undefined} />
         <Stat label="Students in Red zone" value={ds.red.toLocaleString()} sub={`${pct(ds.red, ds.total)}% of students`} tone="red" />
         <Stat label="Subjects in Red zone" value={dj.red} sub={`${pct(dj.red, dj.total)}% of ${dj.total} subject groups`} tone="red" />
         <Stat label="Teacher indicators in Red" value={dt.red} sub="for review, not a rating" tone="yellow" />

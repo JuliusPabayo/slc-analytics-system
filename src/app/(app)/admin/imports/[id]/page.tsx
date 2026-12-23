@@ -11,7 +11,8 @@ export default async function ImportPreview({ params, searchParams }: { params: 
   if (!b) notFound();
   const summary = await q<any>("SELECT severity, issue_type, count(*)::int n, min(message) example FROM import_row_issue WHERE batch_id=$1 GROUP BY 1,2 ORDER BY 1,3 DESC", [id]);
   const issues = await q<any>("SELECT * FROM import_row_issue WHERE batch_id=$1 ORDER BY (severity='ERROR') DESC, row_number LIMIT 100", [id]);
-  const sample = await q<any>("SELECT row_number, raw FROM import_row WHERE batch_id=$1 AND status<>'REJECTED' ORDER BY row_number LIMIT 8", [id]);
+  const sample = await q<any>("SELECT row_number, raw FROM import_row WHERE batch_id=$1 AND status NOT IN ('REJECTED','SKIPPED') ORDER BY row_number LIMIT 8", [id]);
+  const skipped = (await q1<any>("SELECT count(*)::int n FROM import_row WHERE batch_id=$1 AND status='SKIPPED'", [id]))!.n;
   async function commit() { "use server"; const me = await requireUser(["ADMIN"]);
     try { await commitImport(id, me); } catch (e: any) { redirect(`/admin/imports/${id}?error=${encodeURIComponent(e.message)}`); } redirect(`/admin/imports/${id}`); }
   async function cancel() { "use server"; const me = await requireUser(["ADMIN"]); await cancelImport(id, me); redirect("/admin/imports"); }
@@ -21,7 +22,8 @@ export default async function ImportPreview({ params, searchParams }: { params: 
     {searchParams.error && <div className="alert err">{searchParams.error}</div>}
     <p className="muted">{b.term} · {b.campus} · period {b.period} · file fingerprint {b.file_hash.slice(0, 16)}… (original file retained)</p>
     <div className="stats"><div className="stat"><div className="stat-v">{b.total_rows}</div><div className="stat-l">Rows detected</div></div><div className="stat"><div className="stat-v">{b.valid_rows}</div><div className="stat-l">Accepted</div></div>
-      <div className={`stat ${b.rejected_rows ? "red" : ""}`}><div className="stat-v">{b.rejected_rows}</div><div className="stat-l">Rejected</div></div><div className="stat"><div className="stat-v">{b.committed_rows}</div><div className="stat-l">Committed grade records</div></div></div>
+      <div className={`stat ${b.rejected_rows ? "red" : ""}`}><div className="stat-v">{b.rejected_rows}</div><div className="stat-l">Rejected</div></div><div className="stat"><div className="stat-v">{b.committed_rows}</div><div className="stat-l">Committed grade records</div></div>
+      {skipped > 0 && <div className="stat yellow"><div className="stat-v">{skipped}</div><div className="stat-l">Skipped (already imported by another batch)</div></div>}</div>
     {b.status === "PREVIEW" && <div className="card"><p>Rejected rows are <b>not</b> imported and existing grades are never overwritten. Review the error report below, then confirm.</p>
       <form action={commit} style={{ display: "inline" }}><button className="btn primary">Confirm import of {b.valid_rows} rows</button></form> <form action={cancel} style={{ display: "inline" }}><button className="btn ghost">Cancel</button></form></div>}
     <div className="card tablewrap"><h3>Validation summary</h3><table><thead><tr><th>Severity</th><th>Issue</th><th>Rows</th><th>Example</th></tr></thead><tbody>

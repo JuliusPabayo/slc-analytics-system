@@ -4,8 +4,9 @@ import { getCtx } from "@/lib/ctx";
 import { studentRows, subjectRows, teacherRows, trend } from "@/lib/analytics";
 import { audit } from "@/lib/audit";
 import { q } from "@/lib/db";
+import { toCsv } from "@/lib/csv";
 
-const csv = (rows: any[][]) => rows.map((r) => r.map((v) => { const s = String(v ?? ""); return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s; }).join(",")).join("\n");
+const csv = toCsv; // escapes quotes AND neutralises formula injection (=, +, -, @)
 export async function GET(req: NextRequest) {
   const u = await getUser(); if (!u) return new NextResponse("Unauthorized", { status: 401 });
   const sp = Object.fromEntries(req.nextUrl.searchParams) as Record<string, string>;
