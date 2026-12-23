@@ -7,9 +7,19 @@ import { runSnapshot } from "./analytics";
 import { audit } from "./audit";
 import { normalizeName } from "./names";
 
+/**
+ * The client's SIS export ("Grade Deliberation Report"), exactly as PHINMA provides it: 24 columns, in this order.
+ * Columns are matched by header name, so order and extra columns do not matter; tests/unit.test.ts and tests/integration.test.ts lock it.
+ * If the client changes the export, update this list, the importer and docs together.
+ */
+export const CLIENT_TEMPLATE = ["SESSION", "COLLEGE", "COURSE", "STUDENT ID", "NAME", "SEMESTER", "YEAR LEVEL", "CODE", "SUBJECT NAME",
+  "SUBJECT TYPE", "UNITS", "SECTION", "TEACHER", "SSP SECTION", "SSP ADVISER", "MODALITY", "ENLISTMENT MODE", "ADMISSION TYPE", "GENDER",
+  "P3", "P1", "P2", "GRADE", "REMARKS"] as const;
 export const REQUIRED = ["SESSION", "COLLEGE", "COURSE", "STUDENT ID", "NAME", "YEAR LEVEL", "CODE", "SUBJECT NAME", "SECTION", "TEACHER"];
 type Issue = { row: number | null; severity: "ERROR" | "WARNING"; type: string; message: string };
 const txt = (v: any) => (v === null || v === undefined ? "" : String(v).trim());
+/** The export writes "-" for "not applicable" (e.g. SSP columns on non-SSP rows). Store those as null. */
+const opt = (v: any) => { const t = txt(v); return t === "" || t === "-" ? null : t; };
 
 /** Stage 1: validate an .xlsx export for ONE grading period. Nothing is written to grade tables yet. */
 export async function stageImport(o: { buffer: Buffer; filename: string; userId: number; termId: number; campusId: number; period: string }) {
@@ -68,7 +78,8 @@ export async function stageImport(o: { buffer: Buffer; filename: string; userId:
       student_no: studentNo, name: txt(r["NAME"]), college: txt(r["COLLEGE"]), program: txt(r["COURSE"]), year_level: yl ? Number(yl[0]) : null,
       semester_code: txt(r["SEMESTER"]), code, title: txt(r["SUBJECT NAME"]), subject_type: txt(r["SUBJECT TYPE"]), units: Number(r["UNITS"]) || null,
       section, teacher, modality: txt(r["MODALITY"]), enlistment: txt(r["ENLISTMENT MODE"]), admission: txt(r["ADMISSION TYPE"]), gender: txt(r["GENDER"]),
-      score, score_raw: scoreRaw, grade_status: status, final_grade: txt(r["GRADE"]), remarks: txt(r["REMARKS"]) } });
+      score, score_raw: scoreRaw, grade_status: status, final_grade: txt(r["GRADE"]), remarks: txt(r["REMARKS"]),
+      ssp_section: opt(r["SSP SECTION"]), ssp_adviser: opt(r["SSP ADVISER"]) } });
   });
 
   const dir = process.env.UPLOAD_DIR || path.join(process.cwd(), "storage", "uploads"); fs.mkdirSync(dir, { recursive: true });
@@ -115,12 +126,17 @@ export async function commitImport(batchId: number, user: { id: number; email: s
     await q(`INSERT INTO course_offering(term_id,campus_id,course_id,section,teacher_id)
       SELECT DISTINCT $2::int,$3::int,co.id,r.raw->>'section',t.id ${V.replace("FROM import_row r", "FROM import_row r JOIN course co ON co.code=r.raw->>'code' JOIN teacher t ON t.full_name=r.raw->>'teacher'")}
       ON CONFLICT DO NOTHING`, [batchId, b.term_id, b.campus_id], c);
-    await q(`INSERT INTO enrollment(student_id,term_id,campus_id,year_level,semester_code,enlistment_mode,modality,college_id,program_id)
+    // SSP section/adviser appear on only one row per student (the SSP subject), so they are taken from any row that has them
+    await q(`WITH ssp AS (SELECT r.raw->>'student_no' sno, max(r.raw->>'ssp_section') sec, max(r.raw->>'ssp_adviser') adv ${V} GROUP BY 1)
+      INSERT INTO enrollment(student_id,term_id,campus_id,year_level,semester_code,enlistment_mode,modality,college_id,program_id,ssp_section,ssp_adviser)
       SELECT DISTINCT ON (s.id) s.id,$2::int,$3::int,(r.raw->>'year_level')::int,r.raw->>'semester_code',r.raw->>'enlistment',r.raw->>'modality',
-        (SELECT id FROM college WHERE lower(name)=lower(r.raw->>'college')), (SELECT id FROM program WHERE lower(name)=lower(r.raw->>'program'))
-      ${V.replace("FROM import_row r", "FROM import_row r JOIN student s ON s.student_no=r.raw->>'student_no'")} ORDER BY s.id, (r.raw->>'year_level') NULLS LAST
+        (SELECT id FROM college WHERE lower(name)=lower(r.raw->>'college')), (SELECT id FROM program WHERE lower(name)=lower(r.raw->>'program')), ssp.sec, ssp.adv
+      FROM import_row r JOIN student s ON s.student_no=r.raw->>'student_no' LEFT JOIN ssp ON ssp.sno=r.raw->>'student_no'
+      WHERE r.batch_id=$1 AND r.status='VALID' ORDER BY s.id, (r.raw->>'year_level') NULLS LAST
       ON CONFLICT (student_id,term_id,campus_id) DO UPDATE SET year_level=COALESCE(enrollment.year_level,EXCLUDED.year_level),
-        college_id=COALESCE(enrollment.college_id,EXCLUDED.college_id), program_id=COALESCE(enrollment.program_id,EXCLUDED.program_id)`, [batchId, b.term_id, b.campus_id], c);
+        college_id=COALESCE(enrollment.college_id,EXCLUDED.college_id), program_id=COALESCE(enrollment.program_id,EXCLUDED.program_id),
+        ssp_section=COALESCE(EXCLUDED.ssp_section,enrollment.ssp_section), ssp_adviser=COALESCE(EXCLUDED.ssp_adviser,enrollment.ssp_adviser)`,
+      [batchId, b.term_id, b.campus_id], c);
     // insert grades and mark ONLY the rows that were really inserted as COMMITTED
     const res = await c.query(`WITH ins AS (
         INSERT INTO grade_record(student_id,offering_id,period,attempt_no,score,score_raw,status,final_grade,remarks,batch_id,import_row_id)

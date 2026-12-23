@@ -46,6 +46,8 @@ src/
 - `npm test` runs the unit tests (CSV safety, rule validation, access scope, session secret, name clean-up, outcome movement).
 - The integration tests run the paper's functional test cases (3, 4, 5, 6, 7, 8, 20) against a real database. They **wipe** the database
   they are given, so use a throwaway one:  `createdb slc_test` then `TEST_DATABASE_URL=postgres://user:pass@localhost:5432/slc_test npm test`
+- The client's export layout is locked by tests: `CLIENT_TEMPLATE` in `src/lib/importer.ts` lists its 24 columns, and an integration test
+  imports a made-up file with exactly those headers. If PHINMA changes the export, these tests tell you what broke.
 - `npm run typecheck` checks the TypeScript.
 
 ## Demo accounts (password `Passw0rd!` — change after first login)
@@ -78,6 +80,12 @@ src/
 Predictive scoring, direct SIS integration, CSV import, official grade corrections, e-mail notifications, teacher logins.
 
 ## Changes
+
+### 24 December 2026 — SSP fields kept, client template locked by tests
+- **SSP SECTION and SSP ADVISER are now imported** (they were dropped before). In the export they appear only on the student's SSP subject row, with "-" on the others, so they are stored once per student per term on the enrollment (migration `002_ssp_fields.sql`); "-" is stored as empty.
+- The student page shows the SSP adviser and section; on a concern, SSP referrals show the student's SSP adviser for that term.
+- New tests lock the client's 24-column "Grade Deliberation Report" layout: exact headers import with no errors, column order does not matter, and a renamed required column is refused.
+- Checked: all 45 tests pass; the real P1–P3 file imports (847 of 1,797 students have an SSP adviser, matching the file); a database already at migration 001 upgrades cleanly; production build; student and concern pages loaded.
 
 ### 24 December 2026 — code split into modules
 - Each page's database queries, save actions and markup moved out of `page.tsx` into `src/features/<module>/` (`queries.ts`, `actions.ts`, `components/`). Pages are now short and only put the pieces together. See **Project structure** above.

@@ -14,6 +14,7 @@ export function StudentProfile({ s, enrollment: enr, passMark, grades, zones, co
     <p><Link href="/students">← Students</Link></p>
     <h1>{s.full_name}</h1>
     <p className="muted">{s.student_no} · {s.college} · {s.program} · Year {enr?.effective_year_level ?? "—"}{enr?.year_level_supplied ? " (added by COO)" : ""} · {s.gender} · {s.admission_type}</p>
+    {(enr?.ssp_adviser || enr?.ssp_section) && <p className="muted">SSP: {[enr.ssp_adviser, enr.ssp_section && `section ${enr.ssp_section}`].filter(Boolean).join(", ")}</p>}
     <StatGrid>{zones.map((z) => <Stat key={z.period} label={z.period} value={<Zone z={z.zone} />} sub={`${z.failed_count} failed of ${z.graded_count}`} />)}</StatGrid>
     {canRaise && <p><Link className="btn primary" href={`/concerns/new${qs({ type: "STUDENT", student: s.id })}`}>Raise concern for this student</Link></p>}
     <div className="card tablewrap"><h3>Grades by subject (scores below the passing mark{passMark !== null ? ` of ${passMark}` : ""} are marked)</h3>

@@ -190,4 +190,47 @@ describe.skipIf(!URL)("database integration", () => {
   it("migrations are recorded and not applied twice", async () => {
     expect(await migrate.applySchema()).toEqual([]);
   });
+
+  describe("client template (exact 24-column export, made-up data)", () => {
+    // Same headers, same order and same value styles as the real export: quoted student IDs, "YEAR n", "-" for not applicable
+    const sheet = (headers: readonly string[], rows: Record<string, any>[]) => {
+      const wb = XLSX.utils.book_new();
+      XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet([[...headers], ...rows.map((r) => headers.map((h) => r[h] ?? null))]), "Grade Deliberation Report");
+      return XLSX.write(wb, { type: "buffer", bookType: "xlsx" }) as Buffer;
+    };
+    const row = (sid: string, code: string, p1: number, ssp?: [string, string]) => ({
+      SESSION: T2, COLLEGE: "College A", COURSE: "Program A", "STUDENT ID": `'${sid}`, NAME: `TEMPLATE ${sid}`, SEMESTER: "Y1S2", "YEAR LEVEL": "YEAR 1",
+      CODE: code, "SUBJECT NAME": `SUBJECT ${code}`, "SUBJECT TYPE": "Lecture", UNITS: 3, SECTION: "TPL-1", TEACHER: `TEACHER ${code}`,
+      "SSP SECTION": ssp?.[0] ?? "-", "SSP ADVISER": ssp?.[1] ?? "-", MODALITY: "Onsite", "ENLISTMENT MODE": "Regular", "ADMISSION TYPE": "New",
+      GENDER: "F", P3: 0, P1: p1, P2: 0, GRADE: "", REMARKS: "",
+    });
+    const rows = [row("TPL01", "TPL-A", 85), row("TPL01", "SSP-1", 90, ["SSP-A1", "ADVISER ONE"]), row("TPL02", "TPL-A", 50)];
+    const stageFile = (buffer: Buffer) => importer.stageImport({ buffer, filename: "2627S1M.xlsx", userId: admin.id, termId: ids[T2], campusId: ids["T2"], period: "P1" });
+
+    it("imports the client's exact layout with no errors", async () => {
+      const id = await stageFile(sheet(importer.CLIENT_TEMPLATE, rows));
+      const errors = await db.q<any>("SELECT * FROM import_row_issue WHERE batch_id=$1 AND severity='ERROR'", [id]);
+      expect(errors).toEqual([]);
+      const r = await importer.commitImport(id, admin);
+      expect(r.inserted).toBe(3);
+    });
+
+    it("keeps SSP SECTION and SSP ADVISER on the enrollment; '-' is stored as empty", async () => {
+      const e = await db.q<any>(`SELECT s.student_no, e.ssp_section, e.ssp_adviser FROM enrollment e JOIN student s ON s.id=e.student_id
+        WHERE e.term_id=$1 AND s.student_no LIKE 'TPL%' ORDER BY 1`, [ids[T2]]);
+      expect(e).toEqual([
+        { student_no: "TPL01", ssp_section: "SSP-A1", ssp_adviser: "ADVISER ONE" },
+        { student_no: "TPL02", ssp_section: null, ssp_adviser: null },
+      ]);
+      const v = await db.q1<any>("SELECT ssp_adviser, effective_year_level FROM enrollment_current e JOIN student s ON s.id=e.student_id WHERE s.student_no='TPL01' AND e.term_id=$1", [ids[T2]]);
+      expect(v).toEqual({ ssp_adviser: "ADVISER ONE", effective_year_level: 1 });
+    });
+
+    it("column order does not matter, but a renamed required column is refused", async () => {
+      const shuffled = [...importer.CLIENT_TEMPLATE].reverse();
+      await expect(stageFile(sheet(shuffled, [row("TPL03", "TPL-A", 70)]))).resolves.toBeTypeOf("number");
+      const renamed = importer.CLIENT_TEMPLATE.map((h) => (h === "STUDENT ID" ? "STUDENT NO" : h));
+      await expect(stageFile(sheet(renamed, [{ ...row("TPL04", "TPL-A", 70), "STUDENT NO": "'TPL04" }]))).rejects.toThrow(/Missing required column\(s\): STUDENT ID/);
+    });
+  });
 });
