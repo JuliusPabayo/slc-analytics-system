@@ -1,6 +1,6 @@
 import { describe, it, expect, afterEach } from "vitest";
 import { safeCell, toCsv } from "@/lib/csv";
-import { validateRuleSet } from "@/lib/rules";
+import { validateRuleSet } from "@/features/rules/validate";
 import { normalizeName } from "@/lib/names";
 import { scope, signingKey, type User } from "@/lib/auth";
 import { inScope } from "@/lib/ctx";
@@ -78,5 +78,20 @@ describe("Session secret (item 1)", () => {
   it("accepts a 32+ character secret", () => {
     process.env.AUTH_SECRET = "x".repeat(32);
     expect(signingKey()).toBeInstanceOf(Uint8Array);
+  });
+});
+
+describe("Outcome review movement (pure calculation, moved out of the page)", () => {
+  it("counts improved, worse and out-of-Red students from P1 to the latest period", async () => {
+    const { summariseMovement } = await import("@/features/outcomes/queries");
+    const s = summariseMovement([
+      { p1: "RED", p2: "YELLOW", p3: "GREEN" }, // improved, out of Red
+      { p1: "RED", p2: "RED", p3: null },       // latest = P2 RED: not improved
+      { p1: "YELLOW", p2: null, p3: "RED" },    // worse
+      { p1: "GREEN", p2: "GREEN", p3: "GREEN" },
+      { p1: null, p2: "RED", p3: "RED" },       // no P1: ignored
+    ]);
+    expect(s).toMatchObject({ atRisk: 3, worse: 1, redAtP1: 2, outOfRed: 1 });
+    expect(s.improved).toHaveLength(1);
   });
 });

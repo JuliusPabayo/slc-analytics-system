@@ -1,7 +1,7 @@
 import { redirect } from "next/navigation";
-import { q1 } from "./db";
-import { requireUser, User } from "./auth";
-import { inScope } from "./ctx";
+import { q1 } from "@/lib/db";
+import { requireUser, User } from "@/lib/auth";
+import { inScope } from "@/lib/ctx";
 
 /** Loads a concern and enforces role + campus/college scope (guards direct URL / ID access). */
 export async function loadConcern(id: number, u: User, write = false) {

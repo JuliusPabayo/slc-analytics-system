@@ -15,12 +15,35 @@ Web-based system following the proposal (Next.js + TypeScript + PostgreSQL, 3-ti
    (`npm run db:reset` wipes and starts over.)
 6. `npm run dev`  → http://localhost:3000   (for a production-style run: `npm run build && npm start`)
 
+## Project structure
+Code is grouped **by module** (the paper's objectives), and each module keeps reading, writing and UI apart:
+
+```
+src/
+  app/                     pages only (routing): each page.tsx checks the role, loads data, and puts components together
+  features/<module>/       one folder per module: auth, dashboard, results, concerns, outcomes, reports, compare,
+                           missing-data, imports, users, rules, reference, audit
+    queries.ts             READ: database queries only, no UI
+    actions.ts             WRITE: "use server" actions; each one re-checks role + scope, validates, and writes the audit log
+    components/            UI for this module; a component's own styles sit beside it as Name.module.css
+  components/              shared UI used by several modules (Zone, Stat, DistBar, FilterBar, Alert, Chip, NoData …)
+  lib/                     core engines and helpers: db, auth, audit, analytics (zones), importer, migrate, lookups, csv, format
+  styles/tokens.css        design tokens: every colour, radius and zone colour (keep in sync with Figma)
+  styles/base.css          shared element styles: tables, forms, buttons, chips, alerts, cards
+```
+
+**Rules for the team**
+- A `page.tsx` has no SQL and no `"use server"` code. Put reads in `queries.ts` and writes in `actions.ts`.
+- Every exported function in an `actions.ts` is a public endpoint: never trust its arguments; check the user (and the record's scope) inside it.
+- Never write a colour in a component: use a variable from `styles/tokens.css`.
+- Styles used by one component go in its `*.module.css`; only truly shared styles go in `base.css`.
+
 ## Changing the database
 `db/schema.sql` is the baseline. To change a table, **add a new numbered file** in `db/migrations/` (e.g. `002_add_x.sql`) and run
 `npm run db:migrate`. Each migration runs once, in its own transaction, and is recorded in `schema_migrations`. Do not edit old migrations.
 
 ## Tests
-- `npm test` runs the unit tests (CSV safety, rule validation, access scope, session secret, name clean-up).
+- `npm test` runs the unit tests (CSV safety, rule validation, access scope, session secret, name clean-up, outcome movement).
 - The integration tests run the paper's functional test cases (3, 4, 5, 6, 7, 8, 20) against a real database. They **wipe** the database
   they are given, so use a throwaway one:  `createdb slc_test` then `TEST_DATABASE_URL=postgres://user:pass@localhost:5432/slc_test npm test`
 - `npm run typecheck` checks the TypeScript.
@@ -55,6 +78,13 @@ Web-based system following the proposal (Next.js + TypeScript + PostgreSQL, 3-ti
 Predictive scoring, direct SIS integration, CSV import, official grade corrections, e-mail notifications, teacher logins.
 
 ## Changes
+
+### 24 December 2026 — code split into modules
+- Each page's database queries, save actions and markup moved out of `page.tsx` into `src/features/<module>/` (`queries.ts`, `actions.ts`, `components/`). Pages are now short and only put the pieces together. See **Project structure** above.
+- The single `globals.css` was split into design tokens (`styles/tokens.css`), shared base styles (`styles/base.css`) and one `*.module.css` per component. Inline styles were removed (except bar widths, which come from data).
+- Shared UI is one file per component in `src/components/` (replacing `components/ui.tsx`).
+- Concern actions now also reject unknown status and destination values, and empty required fields, on the server.
+- No change to what users see or can do. Checked with all 40 tests, a full import of the real P1–P3 file, the production build, every page loaded as SLC / COO / Admin, and real form submissions (including a tampered one, which was refused).
 
 ### 23 December 2026 — code review fixes
 **Security**

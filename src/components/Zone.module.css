@@ -1,0 +1,4 @@
+.zone { display: inline-block; padding: 1px 9px; border-radius: 99px; color: #fff; font-size: 12px; font-weight: 600; }
+.GREEN { background: var(--zone-green); }
+.YELLOW { background: var(--zone-yellow); color: #222; }
+.RED { background: var(--zone-red); }

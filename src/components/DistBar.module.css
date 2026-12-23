@@ -1,0 +1,5 @@
+.bar { display: flex; height: 16px; border-radius: 8px; overflow: hidden; background: #eee; margin-bottom: 8px; }
+.seg { height: 100%; }
+.GREEN { background: var(--zone-green); }
+.YELLOW { background: var(--zone-yellow); }
+.RED { background: var(--zone-red); }
