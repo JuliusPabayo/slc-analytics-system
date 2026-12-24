@@ -15,6 +15,11 @@ Web-based system following the proposal (Next.js + TypeScript + PostgreSQL, 3-ti
    (`npm run db:reset` wipes and starts over.)
 6. `npm run dev`  → http://localhost:3000   (for a production-style run: `npm run build && npm start`)
 
+## Demo with dummy data (5 semesters)
+- `npm run db:demo` writes five Excel files with **invented** people (`data_samples/DUMMY-*.xlsx`, SY 24-25 SEM I to SY 26-27 SEM I) and rebuilds a separate database, `slc_demo`, from them. Your normal database is not touched.
+- `npm run dev:demo` runs the app on that database at http://localhost:3001. Accounts: admin, coo, slc.cite, slc.cma and slc.coed `@phinma.local`, same password as below.
+- The numbers are random. Use them to show features, never as findings or as proof that a forecast works.
+
 ## Project structure
 Code is grouped **by module** (the paper's objectives), and each module keeps reading, writing and UI apart:
 
