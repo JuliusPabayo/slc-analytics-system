@@ -21,7 +21,7 @@ export async function addYearLevel(fd: FormData) {
     if (!e || (await q1("SELECT 1 FROM year_level_supplement WHERE enrollment_id=$1", [e.id], c))) return; // already filled
     const y = (await q1<any>(`INSERT INTO year_level_supplement(enrollment_id,year_level,reason,created_by) VALUES($1,$2,$3,$4) RETURNING id`, [e.id, yl, reason, me.id], c))!;
     await audit(me, "MISSING_DATA_ADD", "enrollment", e.id, { field: "year_level", sis_value: null, added_value: yl, reason, supplement_id: y.id }, c);
-    const runs = await q<any>("SELECT DISTINCT period FROM snapshot_run WHERE term_id=$1 AND campus_id=$2", [e.term_id, e.campus_id], c);
+    const runs = await q<any>("SELECT DISTINCT period FROM snapshot_run WHERE term_id=$1 AND campus_id=$2 ORDER BY period", [e.term_id, e.campus_id], c);
     for (const r of runs) await runSnapshot(e.term_id, e.campus_id, r.period, me.id, null, c);
   });
   revalidatePath("/missing-data");

@@ -43,6 +43,8 @@ const ruleParams = (r: any) => [r.passing_mark, r.student_yellow_min, r.student_
  */
 export async function runSnapshot(termId: number, campusId: number, period: string, userId: number | null, batchId: number | null = null, client?: PoolClient) {
   const body = async (c: PoolClient) => {
+    // one snapshot at a time per term + campus + period: with several SLCs importing, a run must see the grades of the one before it
+    await q("SELECT pg_advisory_xact_lock(hashtext($1))", [`snapshot|${termId}|${campusId}|${period}`], c);
     const rule = await ruleSetFor(termId, c);
     if (!rule) throw new Error("No approved zone rule set is in force for this term.");
     const sup = (await q1<any>("SELECT COALESCE(max(id),0)::bigint m FROM year_level_supplement", [], c))!.m;

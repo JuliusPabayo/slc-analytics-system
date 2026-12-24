@@ -59,7 +59,7 @@ src/
 | slc.cma@phinma.local | SLC | COC + College of Management and Accountancy |
 
 ## What is implemented (maps to the paper's objectives)
-1. **Import** (Admin): .xlsx only; header check; preview + error report before commit; duplicate / unmapped college-program / term mismatch / out-of-range checks; never overwrites grades; original file kept with SHA-256, uploader, status (Obj. 1–2).
+1. **Import** (Admin: any campus, every college; SLC: own campus + college only): .xlsx only; header check; preview + error report before commit; duplicate / unmapped college-program / term mismatch / out-of-range checks; never overwrites grades; original file kept with SHA-256, uploader, status (Obj. 1–2).
 2. **Rule engine**: configurable rule sets tied to an effective term, draft → approved, snapshots store the rule set used; "Verify" recomputes from grades and compares to the saved snapshot (Obj. 3, test cases 7–9, 20).
 3. **Student / subject / teacher views** with counts and rates together; teacher results are alphabetical indicators, never ranked (Obj. 4).
 4. **Concerns → deliberation → interventions → follow-ups → closure with outcome** (Obj. 5).
@@ -80,6 +80,13 @@ src/
 Predictive scoring, direct SIS integration, CSV import, official grade corrections, e-mail notifications, teacher logins.
 
 ## Changes
+
+### 24 December 2026 — SLCs can import for their own campus and college
+- SLCs now have **Excel imports**. The server fixes their campus and college; the form cannot change it. The team guide of 30 November gave imports to the Admin only: **confirm this change with the project owner.**
+- For an SLC, rows from other colleges are rejected, and so are students already recorded under another campus or college (otherwise an import could move a student into the SLC's view). This is checked again when the import is confirmed. Those rows must be imported by the Admin.
+- An SLC sees only imports limited to their own campus and college, never Admin imports. The COO still cannot import.
+- Zone snapshots for the same term, campus and period are now calculated one at a time, so imports confirmed together cannot miss each other's grades.
+- Run `npm run db:migrate` (migration `003_slc_imports.sql`). Checked: all 49 tests, type check, production build, and an SLC upload in the browser.
 
 ### 24 December 2026 — SSP fields kept, client template locked by tests
 - **SSP SECTION and SSP ADVISER are now imported** (they were dropped before). In the export they appear only on the student's SSP subject row, with "-" on the others, so they are stored once per student per term on the enrollment (migration `002_ssp_fields.sql`); "-" is stored as empty.

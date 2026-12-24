@@ -1,8 +1,10 @@
-/** Import history and preview data (Admin only). The import pipeline itself is in lib/importer.ts. */
+/** Import history and preview data (Admin: all imports; SLC: only imports limited to their own campus + college). The import pipeline itself is in lib/importer.ts. */
 import { q, q1 } from "@/lib/db";
+import { scope, type User } from "@/lib/auth";
 
-export const importHistory = () => q<any>(`SELECT b.*, t.label term, c.code campus, u.full_name by FROM import_batch b
-  JOIN academic_term t ON t.id=b.term_id JOIN campus c ON c.id=b.campus_id LEFT JOIN app_user u ON u.id=b.uploaded_by ORDER BY b.id DESC LIMIT 100`);
+export const importHistory = (u: User) => { const s = scope(u); return q<any>(`SELECT b.*, t.label term, c.code campus, u.full_name by FROM import_batch b
+  JOIN academic_term t ON t.id=b.term_id JOIN campus c ON c.id=b.campus_id LEFT JOIN app_user u ON u.id=b.uploaded_by
+  WHERE ($1::int IS NULL OR b.campus_id=$1) AND ($2::int IS NULL OR b.college_id=$2) ORDER BY b.id DESC LIMIT 100`, [s.campusId, s.collegeId]); };
 
 export async function importPreview(id: number) {
   const batch = await q1<any>(`SELECT b.*, t.label term, c.code campus FROM import_batch b JOIN academic_term t ON t.id=b.term_id

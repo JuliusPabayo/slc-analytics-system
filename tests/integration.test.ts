@@ -183,6 +183,54 @@ describe.skipIf(!URL)("database integration", () => {
     expect(await concerns.studentForScope(slc, 987654)).toBeNull(); // unknown IDs look the same as forbidden ones
   });
 
+  describe("SLC imports (own campus + college only)", () => {
+    const slcStage = (rows: Row[], period = "P3") => importer.stageImport({ buffer: workbook(rows, period), filename: "slc.xlsx", userId: admin.id,
+      termId: ids[T], campusId: ids["T1"], collegeId: ids["College A"], period });
+    const errorsOf = async (id: number) => (await db.q<any>("SELECT row_number, issue_type FROM import_row_issue WHERE batch_id=$1 AND severity='ERROR' ORDER BY row_number", [id]))
+      .map((e) => [e.row_number, e.issue_type]);
+
+    it("accepts own rows; rejects other colleges and students who belong elsewhere, without moving them", async () => {
+      const where = () => db.q<any>("SELECT student_no, campus_id, college_id FROM student WHERE student_no IN ('B01','X01') ORDER BY 1");
+      const before = await where();
+      const id = await slcStage([
+        { student: st(1), code: "SLC1", score: 80 }, { student: "NEW01", code: "SLC1", score: 50 },
+        { student: "B01", code: "SLC1", score: 70, college: "College B" }, // says College B
+        { student: "B01", code: "SLC2", score: 70 },                       // College B student relabelled as College A
+        { student: "X01", code: "SLC1", score: 70 },                       // same college, other campus
+      ]);
+      expect(await errorsOf(id)).toEqual([[4, "OUTSIDE_YOUR_COLLEGE"], [5, "STUDENT_OUTSIDE_SCOPE"], [6, "STUDENT_OUTSIDE_SCOPE"]]);
+      expect((await importer.commitImport(id, admin)).inserted).toBe(2);
+      expect(await where()).toEqual(before);
+    });
+
+    it("refuses to commit when a student moved to another college after the preview", async () => {
+      const id = await slcStage([{ student: "MOVER", code: "SLC1", score: 80 }]);
+      await load([{ student: "MOVER", code: "SLC3", score: 80, college: "College B" }], { period: "P3" });
+      await expect(importer.commitImport(id, admin)).rejects.toThrow(/another campus or college/);
+      expect((await db.q1<any>("SELECT count(*)::int n FROM grade_record WHERE batch_id=$1", [id])).n).toBe(0);
+    });
+
+    it("an SLC reaches only imports of their own campus + college, never Admin imports; the COO reaches none", async () => {
+      const { canAccessBatch } = await import("@/features/imports/access");
+      const own = await slcStage([{ student: st(2), code: "SLC9", score: 80 }]);
+      const u = (role: string, campus: string | null, college: string | null) => ({ id: 1, email: "", full_name: "", role, campus_id: campus && ids[campus], college_id: college && ids[college] }) as any;
+      expect(await canAccessBatch(u("SLC", "T1", "College A"), own)).toBe(true);
+      expect(await canAccessBatch(u("SLC", "T1", "College B"), own)).toBe(false);
+      expect(await canAccessBatch(u("SLC", "T2", "College A"), own)).toBe(false);
+      expect(await canAccessBatch(u("SLC", "T1", "College A"), 1)).toBe(false); // Admin import
+      expect(await canAccessBatch(u("ADMIN", null, null), own)).toBe(true);
+      expect(await canAccessBatch(u("COO", null, null), own)).toBe(false);
+    });
+
+    it("two imports committed at the same time both end up in the latest snapshot", async () => {
+      const a = await slcStage([{ student: "PAR01", code: "PARA", score: 80 }], "P2"), b = await slcStage([{ student: "PAR02", code: "PARB", score: 80 }], "P2");
+      await Promise.all([importer.commitImport(a, admin), importer.commitImport(b, admin)]);
+      const z = await db.q<any>(`SELECT s.student_no FROM student_zone_snapshot z JOIN current_run r ON r.id=z.run_id JOIN student s ON s.id=z.student_id
+        WHERE r.term_id=$1 AND r.campus_id=$2 AND r.period='P2' AND s.student_no LIKE 'PAR%' ORDER BY 1`, [ids[T], ids["T1"]]);
+      expect(z.map((x) => x.student_no)).toEqual(["PAR01", "PAR02"]);
+    });
+  });
+
   it("(item 7) the database itself refuses a rule set that makes no sense", async () => {
     await expect(db.q("INSERT INTO zone_rule_set(name,effective_term_id,student_yellow_min,student_red_min) VALUES('bad',$1,2,2)", [ids[T]])).rejects.toThrow(/check constraint/);
   });

@@ -21,8 +21,11 @@ const txt = (v: any) => (v === null || v === undefined ? "" : String(v).trim());
 /** The export writes "-" for "not applicable" (e.g. SSP columns on non-SSP rows). Store those as null. */
 const opt = (v: any) => { const t = txt(v); return t === "" || t === "-" ? null : t; };
 
-/** Stage 1: validate an .xlsx export for ONE grading period. Nothing is written to grade tables yet. */
-export async function stageImport(o: { buffer: Buffer; filename: string; userId: number; termId: number; campusId: number; period: string }) {
+/**
+ * Stage 1: validate an .xlsx export for ONE grading period. Nothing is written to grade tables yet.
+ * `collegeId` limits the import to one college (SLC uploads); leave it empty for an Admin import of every college.
+ */
+export async function stageImport(o: { buffer: Buffer; filename: string; userId: number; termId: number; campusId: number; period: string; collegeId?: number | null }) {
   if (!/\.xlsx$/i.test(o.filename)) throw new Error("Only Excel (.xlsx) files are accepted.");
   if (!["P1", "P2", "P3"].includes(o.period)) throw new Error("Select exactly one grading period (P1, P2 or P3).");
   if (o.buffer.length > 40 * 1024 * 1024) throw new Error("File is larger than 40 MB.");
@@ -45,6 +48,13 @@ export async function stageImport(o: { buffer: Buffer; filename: string; userId:
     JOIN course_offering co ON co.id=g.offering_id JOIN course c ON c.id=co.course_id WHERE co.term_id=$1 AND co.campus_id=$2 AND g.period=$3`,
     [o.termId, o.campusId, o.period])).map((r) => r.k));
 
+  // Limited import: committing a row updates the student's college and campus, so a student who belongs elsewhere is refused.
+  // Otherwise an SLC could pull any student into their own scope by listing them in a file.
+  const ownCollege = o.collegeId ? (await q1<any>("SELECT name FROM college WHERE id=$1", [o.collegeId]))?.name.toLowerCase() : null;
+  if (o.collegeId && !ownCollege) throw new Error("The assigned college was not found.");
+  const elsewhere = new Set(o.collegeId ? (await q<any>("SELECT student_no FROM student WHERE campus_id IS DISTINCT FROM $1 OR college_id IS DISTINCT FROM $2",
+    [o.campusId, o.collegeId])).map((r) => r.student_no) : []);
+
   const issues: Issue[] = [], staged: { n: number; status: string; raw: any }[] = [], seen = new Set<string>();
   norm.forEach((r, i) => {
     const n = i + 2; const errs: string[] = [];
@@ -58,6 +68,8 @@ export async function stageImport(o: { buffer: Buffer; filename: string; userId:
     if (!teacher || teacher === "-") add("ERROR", "MISSING_TEACHER", "Teacher is empty");
     if (txt(r["SESSION"]).toLowerCase() !== term.label.toLowerCase()) add("ERROR", "TERM_MISMATCH", `File session "${txt(r["SESSION"])}" does not match selected term "${term.label}"`);
     if (!colleges.has(txt(r["COLLEGE"]).toLowerCase())) add("ERROR", "UNMAPPED_COLLEGE", `College "${txt(r["COLLEGE"])}" is not in the reference data`);
+    else if (ownCollege && txt(r["COLLEGE"]).toLowerCase() !== ownCollege) add("ERROR", "OUTSIDE_YOUR_COLLEGE", `College "${txt(r["COLLEGE"])}" is not your assigned college`);
+    else if (elsewhere.has(studentNo)) add("ERROR", "STUDENT_OUTSIDE_SCOPE", `Student ${studentNo} is recorded under another campus or college; ask the Admin to import this row`);
     if (!programs.has(txt(r["COURSE"]).toLowerCase())) add("ERROR", "UNMAPPED_PROGRAM", `Program "${txt(r["COURSE"])}" is not in the reference data`);
     const yl = txt(r["YEAR LEVEL"]).match(/\d+/);
     if (!yl) add("WARNING", "MISSING_YEAR_LEVEL", "Year level is empty (can be completed later by the COO as missing data)");
@@ -89,8 +101,8 @@ export async function stageImport(o: { buffer: Buffer; filename: string; userId:
   const valid = staged.filter((s) => s.status === "VALID").length;
 
   return tx(async (c) => {
-    const b = (await q<any>(`INSERT INTO import_batch(filename,file_hash,stored_path,uploaded_by,term_id,campus_id,period,total_rows,valid_rows,rejected_rows)
-      VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) RETURNING id`, [o.filename, fileHash, stored, o.userId, o.termId, o.campusId, o.period, staged.length, valid, staged.length - valid], c))[0];
+    const b = (await q<any>(`INSERT INTO import_batch(filename,file_hash,stored_path,uploaded_by,term_id,campus_id,period,total_rows,valid_rows,rejected_rows,college_id)
+      VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) RETURNING id`, [o.filename, fileHash, stored, o.userId, o.termId, o.campusId, o.period, staged.length, valid, staged.length - valid, o.collegeId ?? null], c))[0];
     for (let i = 0; i < staged.length; i += 2000) {
       const chunk = staged.slice(i, i + 2000);
       await q(`INSERT INTO import_row(batch_id,row_number,status,raw) SELECT $1,(x->>'n')::int,x->>'status',x->'raw' FROM jsonb_array_elements($2::jsonb) x`, [b.id, JSON.stringify(chunk)], c);
@@ -113,6 +125,11 @@ export async function commitImport(batchId: number, user: { id: number; email: s
     if (!b || b.status !== "PREVIEW") throw new Error("This import is not waiting for confirmation (it may already have been committed or cancelled).");
     const term = (await q1<any>("SELECT sort_order FROM academic_term WHERE id=$1", [b.term_id], c))!;
     const V = `FROM import_row r WHERE r.batch_id=$1 AND r.status='VALID'`;
+    if (b.college_id) { // limited import: a student may have been moved by another import since the preview, so check again
+      const moved = (await q1<any>(`SELECT count(DISTINCT s.id)::int n FROM import_row r JOIN student s ON s.student_no=r.raw->>'student_no'
+        WHERE r.batch_id=$1 AND r.status='VALID' AND (s.campus_id IS DISTINCT FROM $2 OR s.college_id IS DISTINCT FROM $3)`, [batchId, b.campus_id, b.college_id], c))!.n;
+      if (moved) throw new Error(`${moved} student(s) in this file now belong to another campus or college. Cancel this import and upload the file again.`);
+    }
     // a student's college/program/campus follow their MOST RECENT term; older terms keep theirs on the enrollment row
     await q(`INSERT INTO student(student_no,full_name,gender,admission_type,college_id,program_id,campus_id)
       SELECT DISTINCT ON (r.raw->>'student_no') r.raw->>'student_no', r.raw->>'name', r.raw->>'gender', r.raw->>'admission',
