@@ -21,17 +21,19 @@ export function listReferrals(u: User, f: { dest?: string; status?: string }) {
 }
 
 /** Everything shown on one concern's page. Call loadConcern() first: this function does NOT check access. */
-export async function concernDetail(c: { id: number; student_id: number | null; course_id: number | null; teacher_id: number | null }) {
-  const [target, deliberations, interventions, followUps, referrals] = await Promise.all([
+export async function concernDetail(c: { id: number; term_id: number; campus_id: number; student_id: number | null; course_id: number | null; teacher_id: number | null }) {
+  const [target, deliberations, interventions, followUps, referrals, ssp] = await Promise.all([
     q1<any>(`SELECT (SELECT full_name FROM student WHERE id=$1) s, (SELECT student_no FROM student WHERE id=$1) sno,
       (SELECT code||' – '||title FROM course WHERE id=$2) c, (SELECT full_name FROM teacher WHERE id=$3) t`, [c.student_id, c.course_id, c.teacher_id]),
     q<any>("SELECT d.*, a.full_name by FROM deliberation d LEFT JOIN app_user a ON a.id=d.created_by WHERE concern_id=$1 ORDER BY meeting_date, id", [c.id]),
     q<any>("SELECT * FROM intervention WHERE concern_id=$1 ORDER BY id", [c.id]),
     q<any>("SELECT f.* FROM follow_up f JOIN intervention i ON i.id=f.intervention_id WHERE i.concern_id=$1 ORDER BY f.id", [c.id]),
     q<any>("SELECT * FROM referral WHERE concern_id=$1 ORDER BY id", [c.id]),
+    // the student's SSP section and adviser for the concern's term, from the SIS export (null if not a student concern)
+    c.student_id ? q1<any>("SELECT ssp_section section, ssp_adviser adviser FROM enrollment WHERE student_id=$1 AND term_id=$2 AND campus_id=$3", [c.student_id, c.term_id, c.campus_id]) : null,
   ]);
   const targetLabel = target?.s ? `${target.s} (${target.sno})` : target?.c ?? target?.t ?? "General";
-  return { targetLabel, deliberations, interventions, followUps, referrals };
+  return { targetLabel, deliberations, interventions, followUps, referrals, ssp: ssp?.adviser || ssp?.section ? (ssp as { section: string | null; adviser: string | null }) : null };
 }
 
 export function concernsForStudent(studentId: number) {

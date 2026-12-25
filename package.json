@@ -9,6 +9,8 @@
     "db:setup": "tsx scripts/setup.ts",
     "db:reset": "tsx scripts/setup.ts --reset",
     "db:migrate": "tsx scripts/setup.ts --migrate-only",
+    "db:demo": "tsx scripts/demo.ts",
+    "dev:demo": "tsx scripts/demo.ts --dev",
     "test": "vitest run",
     "typecheck": "tsc --noEmit"
   },

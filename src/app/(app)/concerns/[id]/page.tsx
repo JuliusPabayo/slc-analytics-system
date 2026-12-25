@@ -18,7 +18,7 @@ export default async function ConcernPage({ params }: { params: { id: string } }
     <ConcernHeader c={c} targetLabel={d.targetLabel} canWrite={canWrite} />
     <DeliberationSection concernId={id} rows={d.deliberations} canAdd={canAdd} />
     <InterventionSection concernId={id} interventions={d.interventions} followUps={d.followUps} canWrite={canWrite} canAdd={canAdd} />
-    <ReferralSection concernId={id} rows={d.referrals} canWrite={canWrite} canAdd={canAdd} showRestricted={canSeeRestricted(u)} />
+    <ReferralSection concernId={id} rows={d.referrals} canWrite={canWrite} canAdd={canAdd} showRestricted={canSeeRestricted(u)} ssp={d.ssp} />
     {canAdd && <CloseConcernForm concernId={id} />}
   </>);
 }

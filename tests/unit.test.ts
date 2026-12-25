@@ -4,6 +4,7 @@ import { validateRuleSet } from "@/features/rules/validate";
 import { normalizeName } from "@/lib/names";
 import { scope, signingKey, type User } from "@/lib/auth";
 import { inScope } from "@/lib/ctx";
+import { CLIENT_TEMPLATE, REQUIRED } from "@/lib/importer";
 
 const slc: User = { id: 5, email: "slc@x", full_name: "SLC", role: "SLC", campus_id: 1, college_id: 10 };
 const coo: User = { id: 2, email: "coo@x", full_name: "COO", role: "COO", campus_id: null, college_id: null };
@@ -93,5 +94,15 @@ describe("Outcome review movement (pure calculation, moved out of the page)", ()
     ]);
     expect(s).toMatchObject({ atRisk: 3, worse: 1, redAtP1: 2, outOfRed: 1 });
     expect(s.improved).toHaveLength(1);
+  });
+});
+
+describe("Client SIS export template (24 columns, as PHINMA provides it)", () => {
+  it("lists the 24 headers of the Grade Deliberation Report, each once", () => {
+    expect(CLIENT_TEMPLATE).toHaveLength(24);
+    expect(new Set(CLIENT_TEMPLATE).size).toBe(24);
+  });
+  it("every column the importer requires is in the client's template", () => {
+    for (const h of [...REQUIRED, "P1", "P2", "P3", "SSP SECTION", "SSP ADVISER", "GRADE", "REMARKS"]) expect(CLIENT_TEMPLATE).toContain(h);
   });
 });
